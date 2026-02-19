@@ -1,0 +1,65 @@
+# =========================
+# Go
+# =========================
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.coverprofile
+
+# Go modules (keep go.mod + go.sum!)
+vendor/
+
+# =========================
+# Kubebuilder / Operator
+# =========================
+config/crd/bases/*.yaml
+config/rbac/*.yaml
+config/webhook/*.yaml
+
+# Generated files
+zz_generated.*
+*.gen.go
+
+# =========================
+# Docker
+# =========================
+.dockerignore
+
+# =========================
+# IDEs
+# =========================
+.vscode/
+.idea/
+*.swp
+*.swo
+*.iml
+
+# =========================
+# macOS
+# =========================
+.DS_Store
+
+# =========================
+# Logs
+# =========================
+*.log
+
+# =========================
+# Kustomize build output
+# =========================
+kustomization.yaml
+
+# =========================
+# Helm temp files
+# =========================
+*.tgz
+
+# =========================
+# Coverage
+# =========================
+coverage.out

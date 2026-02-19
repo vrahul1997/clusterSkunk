@@ -1,0 +1,9 @@
+apiVersion: platform.clusterskunk.io/v1alpha1
+kind: VClusterSkunk
+metadata:
+    labels:
+        app.kubernetes.io/name: clusterskunk
+        app.kubernetes.io/managed-by: kustomize
+    name: vclusterskunk-sample
+spec:
+    # TODO(user): Add fields here
