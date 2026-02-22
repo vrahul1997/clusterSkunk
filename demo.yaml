@@ -3,4 +3,4 @@ kind: VClusterSkunk
 metadata:
     name: vcluster-test-1
 spec:
-    ttlMinutes: 30
+    ttlMinutes: 5
