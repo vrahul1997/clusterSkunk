@@ -1,0 +1,120 @@
+kubectl apply -f demo.yaml
+            │
+            ▼
+API Server stores CR
+            │
+            ▼
+Controller Watch → Reconcile()
+            │
+            ▼
+Get CR
+            │
+            ▼
+Validate Name
+            │
+            ▼
+Derive:
+  release = demo
+  ns      = vcluster-demo
+            │
+            ▼
+Is DeletionTimestamp set?
+        ┌───────────────┐
+        │      NO       │
+        └───────────────┘
+            │
+            ▼
+Finalizer present?
+        ┌───────────────┐
+        │      NO       │
+        └───────────────┘
+            │
+            ▼
+Add Finalizer
+            │
+            ▼
+Update CR
+            │
+            ▼
+Requeue
+            │
+            ▼
+Reconcile()
+            │
+            ▼
+Ensure Namespace Exists
+            │
+            ▼
+Helm Upgrade --Install
+            │
+            ▼
+Compute TTL
+            │
+            ▼
+Expired?
+     ┌───────────────┐
+     │      NO       │
+     └───────────────┘
+            │
+            ▼
+RequeueAfter(expireAt - now)
+            │
+            ▼
+(wait…)
+            │
+            ▼
+Reconcile() at TTL time
+            │
+            ▼
+Expired?
+     ┌───────────────┐
+     │      YES      │
+     └───────────────┘
+            │
+            ▼
+r.Delete(CR)
+            │
+            ▼
+DeletionTimestamp set
+            │
+            ▼
+Reconcile()
+            │
+            ▼
+DeletionTimestamp != 0 ?
+        ┌───────────────┐
+        │      YES      │
+        └───────────────┘
+            │
+            ▼
+Helm Uninstall
+            │
+            ▼
+Delete Namespace
+            │
+            ▼
+Namespace Gone?
+     ┌───────────────┐
+     │      NO       │
+     └───────────────┘
+            │
+            ▼
+RequeueAfter(5s)
+            │
+            ▼
+Reconcile()
+            │
+            ▼
+Namespace Gone?
+     ┌───────────────┐
+     │      YES      │
+     └───────────────┘
+            │
+            ▼
+Remove Finalizer
+            │
+            ▼
+Update CR
+            │
+            ▼
+Kubernetes deletes CR permanently

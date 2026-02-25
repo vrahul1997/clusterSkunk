@@ -1,6 +1,6 @@
 apiVersion: platform.clusterskunk.io/v1alpha1
 kind: VClusterSkunk
 metadata:
-    name: vcluster-test-1
+    name: demo
 spec:
-    ttlMinutes: 5
+    ttlMinutes: 2

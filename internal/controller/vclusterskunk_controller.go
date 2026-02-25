@@ -18,25 +18,12 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
-
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/chart/loader"
-	"helm.sh/helm/v3/pkg/cli"
-	"helm.sh/helm/v3/pkg/getter"
-	"helm.sh/helm/v3/pkg/repo"
-	"helm.sh/helm/v3/pkg/storage/driver"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/util/retry"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -44,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1alpha1 "github.com/vrahul1997/clusterskunk/api/v1alpha1"
+	"github.com/vrahul1997/clusterskunk/internal/helmx"
+	"github.com/vrahul1997/clusterskunk/internal/naming"
 )
 
 // VClusterSkunkReconciler reconciles a VClusterSkunk object
@@ -110,6 +99,19 @@ func (r *VClusterSkunkReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	)
 
 	// -----------------------------------------------------------------------------
+	// INPUT VALIDATION
+	// Purpose:
+	//   - Guardrail: if metadata.name is empty/invalid, we cannot safely create
+	//     Helm releases or namespaces.
+	// Behavior:
+	//   - We log the error and stop reconciling (no requeue).
+	// -----------------------------------------------------------------------------
+	if err := naming.ValidateCRName(vclusterskunk.Name); err != nil {
+		baseLog.Error(err, "invalid resource")
+		return ctrl.Result{}, nil
+	}
+
+	// -----------------------------------------------------------------------------
 	// DERIVED NAMES (HELM RELEASE + TARGET NAMESPACE)
 	// Purpose:
 	//   - Helm needs a release name (unique per namespace).
@@ -122,21 +124,8 @@ func (r *VClusterSkunkReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	//   - Avoid confusing differences between spec.name and metadata.name.
 	//   - Makes cleanup deterministic (we always know what to delete).
 	// -----------------------------------------------------------------------------
-	releaseName := vclusterskunk.Name
-	nsName := "vcluster-" + vclusterskunk.Name
-
-	// -----------------------------------------------------------------------------
-	// INPUT VALIDATION
-	// Purpose:
-	//   - Guardrail: if metadata.name is empty/invalid, we cannot safely create
-	//     Helm releases or namespaces.
-	// Behavior:
-	//   - We log the error and stop reconciling (no requeue).
-	// -----------------------------------------------------------------------------
-	if strings.TrimSpace(releaseName) == "" {
-		baseLog.Error(fmt.Errorf("metadata.name is empty"), "invalid resource")
-		return ctrl.Result{}, nil
-	}
+	releaseName := naming.ReleaseName(vclusterskunk.Name)
+	nsName := naming.TargetNamespace(vclusterskunk.Name)
 
 	l := baseLog.WithValues(
 		"crName", vclusterskunk.Name,
@@ -236,7 +225,7 @@ func (r *VClusterSkunkReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 
 		// Helm uninstall should be retried if it fails (don't swallow the error silently).
-		if err := uninstallVCluster(nsName, releaseName); err != nil {
+		if err := helmx.UninstallVCluster(nsName, releaseName); err != nil {
 			l.Error(err, "cleanup failed", "phase", "delete", "action", "helm_uninstall", "retry", "true")
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
@@ -342,7 +331,7 @@ func (r *VClusterSkunkReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	//   - On error, return error so controller-runtime retries.
 	// -----------------------------------------------------------------------------
 	l.Info("reconcile", "phase", "ensure", "action", "helm_apply")
-	if err := installOrUpgradeVCluster(nsName, releaseName, ""); err != nil {
+	if err := helmx.InstallOrUpgradeVCluster(nsName, releaseName, ""); err != nil {
 		l.Error(err, "helm install/upgrade failed")
 		return ctrl.Result{}, err
 	}
@@ -361,156 +350,6 @@ func (r *VClusterSkunkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&platformv1alpha1.VClusterSkunk{}).
 		Named("vclusterskunk").
 		Complete(r)
-}
-
-// -----------------------------------------------------------------------------
-// installOrUpgradeVCluster
-// Purpose:
-//   - Idempotently ensure the vCluster Helm chart is installed in `namespace`.
-//   - If the release already exists, attempt to upgrade it.
-//
-// Inputs:
-//   - namespace: Kubernetes namespace where vCluster should be installed
-//   - releaseName: Helm release name (used to track versions/state)
-//   - chartVersion: optional specific chart version ("" means latest allowed by Helm)
-//
-// Returns:
-//   - nil on success
-//   - error on failure (caller can requeue/retry)
-//
-// Notes:
-//   - This uses the official Helm v3 Go SDK (helm.sh/helm/v3).
-//
-// -----------------------------------------------------------------------------
-func installOrUpgradeVCluster(namespace, releaseName, chartVersion string) error {
-	const repoURL = "https://charts.loft.sh"
-	const chartName = "vcluster"
-
-	// Step 1: Build Kubernetes REST config/flags for Helm.
-	// - genericclioptions.NewConfigFlags(false) reads kubeconfig/in-cluster config.
-	// - Helm uses this to talk to the Kubernetes API.
-	flags := genericclioptions.NewConfigFlags(false)
-
-	// Step 2: Initialize Helm action configuration.
-	// - action.Configuration holds Kubernetes client, storage driver, and namespace.
-	// - Init(...) wires Helm to the target cluster/namespace.
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(flags, namespace, os.Getenv("HELM_DRIVER"), func(string, ...interface{}) {}); err != nil {
-		return fmt.Errorf("helm init: %w", err)
-	}
-
-	// Step 3: Helm CLI settings (repo config/cache locations).
-	// - We keep these in /tmp so the operator can run without needing user home dir.
-	settings := cli.New()
-	settings.RepositoryConfig = filepath.Join(os.TempDir(), "helm-repositories.yaml")
-	settings.RepositoryCache = filepath.Join(os.TempDir(), "helm-cache")
-
-	// Step 4: Resolve the chart URL from the Helm repository.
-	// - This looks up "vcluster" in https://charts.loft.sh (optionally pinned version).
-	chartURL, err := repo.FindChartInRepoURL(
-		repoURL, chartName, chartVersion,
-		"", "", "", getter.All(settings),
-	)
-	if err != nil {
-		return fmt.Errorf("find chart: %w", err)
-	}
-
-	// Step 5: Download / locate the chart locally.
-	// - LocateChart(...) fetches the chart archive if needed and returns a local path.
-	cp := action.ChartPathOptions{}
-	cp.Version = chartVersion
-	chartPath, err := cp.LocateChart(chartURL, settings)
-	if err != nil {
-		return fmt.Errorf("locate chart: %w", err)
-	}
-
-	// Step 6: Load the chart into memory so Helm can render/apply it.
-	ch, err := loader.Load(chartPath)
-	if err != nil {
-		return fmt.Errorf("load chart: %w", err)
-	}
-
-	// Step 7: Chart values.
-	// - Empty map means "use chart defaults".
-	// - Future: populate this from vclusterskunk.Spec (resources, ingress, sync, etc.).
-	values := map[string]interface{}{}
-
-	// Step 8: Upgrade --install flow.
-	// - NewUpgrade + Install=true behaves like: helm upgrade --install
-	// - If release doesn't exist, Helm installs it.
-	// - If it exists, Helm upgrades it.
-	up := action.NewUpgrade(actionConfig)
-	up.Namespace = namespace
-	up.Install = true
-	if chartVersion != "" {
-		up.Version = chartVersion
-	}
-
-	// Step 9: Execute Helm apply.
-	// - On certain "no deployed releases" states, we fall back to Install with Replace=true.
-	if _, err := up.Run(releaseName, ch, values); err != nil {
-		// Helm returns this when a release record exists but there is no deployed revision
-		// (e.g., previous install failed). In that case, do an install with Replace=true.
-		if errors.Is(err, driver.ErrReleaseNotFound) || strings.Contains(err.Error(), "has no deployed releases") {
-			// Fallback: previous release record exists but no successful deployment.
-			// - Install with Replace=true overwrites that broken release record.
-			ins := action.NewInstall(actionConfig)
-			ins.Namespace = namespace
-			ins.ReleaseName = releaseName
-			ins.Replace = true
-			if chartVersion != "" {
-				ins.Version = chartVersion
-			}
-			if _, ierr := ins.Run(ch, values); ierr != nil {
-				return fmt.Errorf("install vcluster (replace): %w", ierr)
-			}
-			return nil
-		}
-		return fmt.Errorf("install/upgrade vcluster: %w", err)
-	}
-
-	return nil
-}
-
-// -----------------------------------------------------------------------------
-// uninstallVCluster
-// Purpose:
-//   - Remove the Helm release for vCluster from the given namespace.
-//
-// Inputs:
-//   - namespace: namespace where the Helm release was installed
-//   - releaseName: Helm release name
-//
-// Returns:
-//   - nil if uninstall succeeded OR if the release was already gone
-//   - error for other failures
-//
-// Notes:
-//   - This is used during the DELETE PATH (finalizer cleanup).
-//
-// -----------------------------------------------------------------------------
-func uninstallVCluster(namespace, releaseName string) error {
-	// Step 1: Build Kubernetes REST config/flags for Helm (same as install).
-	flags := genericclioptions.NewConfigFlags(false)
-	// Step 2: Initialize Helm action configuration for the target namespace.
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(flags, namespace, os.Getenv("HELM_DRIVER"), func(string, ...interface{}) {}); err != nil {
-		return fmt.Errorf("helm init: %w", err)
-	}
-
-	// Step 3: Run Helm uninstall.
-	// - This removes chart-managed resources and the Helm release record.
-	un := action.NewUninstall(actionConfig)
-	if _, err := un.Run(releaseName); err != nil {
-		// Step 4: Idempotency.
-		// - If the release doesn't exist, treat it as success (already cleaned up).
-		// Ignore not found / already removed cases
-		if errors.Is(err, driver.ErrReleaseNotFound) || strings.Contains(err.Error(), "release: not found") {
-			return nil
-		}
-		return fmt.Errorf("helm uninstall: %w", err)
-	}
-	return nil
 }
 
 func containsString(list []string, s string) bool {

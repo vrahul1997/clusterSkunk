@@ -34,11 +34,32 @@ type VClusterSkunkSpec struct {
 
 // VClusterSkunkStatus defines the observed state of VClusterSkunk.
 type VClusterSkunkStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// Phase is high level, human readable state.
+	// Example: Pending, Installing, Ready, Deleting, Expired, Error
+	// +optional
+	Phase string `json:"phase,omitempty"`
 
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
+	// Message provides a short explanation of the current phase (useful for errors).
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// ReleaseName is the Helm release name derived by the controller
+	// +optional
+	ReleaseName string `json:"releaseName,omitempty"`
+
+	// TargetNamespace is the namespace created/used for this vCluster.
+	// +optional
+	TargetNamespace string `json:"targetNamespace,omitempty"`
+
+	// ExpireAt is the computed expiry time based on creationTimestamp + ttlMinutes.
+	// If nil, TTL is disabled.
+	// +optional
+	ExpireAt *metav1.Time `json:"expireAt,omitempty"`
+
+	// ObservedGeneration is the most recent generation observed by the controller.
+	// Helps users know status matches the latest spec.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// conditions represent the current state of the VClusterSkunk resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
@@ -57,7 +78,11 @@ type VClusterSkunkStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`,description="Current phase"
+// +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.targetNamespace`,description="Target namespace"
+// +kubebuilder:printcolumn:name="Release",type=string,JSONPath=`.status.releaseName`,description="Helm release"
+// +kubebuilder:printcolumn:name="ExpireAt",type=string,JSONPath=`.status.expireAt`,description="TTL expiry time"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // VClusterSkunk is the Schema for the vclusterskunks API
 type VClusterSkunk struct {
 	metav1.TypeMeta `json:",inline"`
