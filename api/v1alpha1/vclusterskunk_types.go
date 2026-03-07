@@ -23,6 +23,18 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// VClusterSkunkPhase is a simple high-level state of the CR
+type VClusterSkunkPhase string
+
+const (
+	PhasePending    VClusterSkunkPhase = "Pending"
+	PhaseInstalling VClusterSkunkPhase = "Installing"
+	PhaseReady      VClusterSkunkPhase = "Ready"
+	PhaseDeleting   VClusterSkunkPhase = "Deleting"
+	PhaseExpired    VClusterSkunkPhase = "Expired"
+	PhaseError      VClusterSkunkPhase = "Error"
+)
+
 // VClusterSkunkSpec defines the desired state of VClusterSkunk.
 // MVP: user only provides the vCluster name; the controller derives namespace and Helm release name.
 type VClusterSkunkSpec struct {
@@ -30,14 +42,24 @@ type VClusterSkunkSpec struct {
 	// If zero, the vCluster will not expire.
 	// +optional
 	TTLMinutes int32 `json:"ttlMinutes,omitempty"`
+
+	// AllowFinalizerRemovalWithOrphanedPVs acknowledges manual responsibility for
+	// storage cleanup and allows clusterSkunk to remove its finalizer even if PVs
+	// tied to this ephemeral environment still exist.
+	//
+	// Keep this false unless you have verified the remaining PVs/backing disks and
+	// intentionally want CR deletion to continue.
+	// +optional
+	AllowFinalizerRemovalWithOrphanedPVs bool `json:"allowFinalizerRemovalWithOrphanedPVs,omitempty"`
 }
 
 // VClusterSkunkStatus defines the observed state of VClusterSkunk.
 type VClusterSkunkStatus struct {
 	// Phase is high level, human readable state.
 	// Example: Pending, Installing, Ready, Deleting, Expired, Error
+	// +kubebuilder:validation:Enum=Pending;Installing;Ready;Deleting;Expired;Error
 	// +optional
-	Phase string `json:"phase,omitempty"`
+	Phase VClusterSkunkPhase `json:"phase,omitempty"`
 
 	// Message provides a short explanation of the current phase (useful for errors).
 	// +optional

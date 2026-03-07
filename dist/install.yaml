@@ -22,7 +22,27 @@ spec:
     singular: vclusterskunk
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - description: Current phase
+      jsonPath: .status.phase
+      name: Phase
+      type: string
+    - description: Target namespace
+      jsonPath: .status.targetNamespace
+      name: Namespace
+      type: string
+    - description: Helm release
+      jsonPath: .status.releaseName
+      name: Release
+      type: string
+    - description: TTL expiry time
+      jsonPath: .status.expireAt
+      name: ExpireAt
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: VClusterSkunk is the Schema for the vclusterskunks API
@@ -47,6 +67,15 @@ spec:
           spec:
             description: spec defines the desired state of VClusterSkunk
             properties:
+              allowFinalizerRemovalWithOrphanedPVs:
+                description: |-
+                  AllowFinalizerRemovalWithOrphanedPVs acknowledges manual responsibility for
+                  storage cleanup and allows clusterSkunk to remove its finalizer even if PVs
+                  tied to this ephemeral environment still exist.
+
+                  Keep this false unless you have verified the remaining PVs/backing disks and
+                  intentionally want CR deletion to continue.
+                type: boolean
               ttlMinutes:
                 description: |-
                   TTLMinutes defines how long the vCluster should live before being automatically deleted.
@@ -126,6 +155,41 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              expireAt:
+                description: |-
+                  ExpireAt is the computed expiry time based on creationTimestamp + ttlMinutes.
+                  If nil, TTL is disabled.
+                format: date-time
+                type: string
+              message:
+                description: Message provides a short explanation of the current phase
+                  (useful for errors).
+                type: string
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the most recent generation observed by the controller.
+                  Helps users know status matches the latest spec.
+                format: int64
+                type: integer
+              phase:
+                description: |-
+                  Phase is high level, human readable state.
+                  Example: Pending, Installing, Ready, Deleting, Expired, Error
+                enum:
+                - Pending
+                - Installing
+                - Ready
+                - Deleting
+                - Expired
+                - Error
+                type: string
+              releaseName:
+                description: ReleaseName is the Helm release name derived by the controller
+                type: string
+              targetNamespace:
+                description: TargetNamespace is the namespace created/used for this
+                  vCluster.
+                type: string
             type: object
         required:
         - spec
@@ -216,6 +280,17 @@ rules:
   - delete
   - get
   - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumes
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - apps
@@ -478,7 +553,22 @@ spec:
         - --health-probe-bind-address=:8081
         command:
         - /manager
-        image: ghcr.io/vrahul1997/clusterskunk:v0.1.0
+        env:
+        - name: HOME
+          value: /tmp
+        - name: XDG_CACHE_HOME
+          value: /tmp/.cache
+        - name: XDG_CONFIG_HOME
+          value: /tmp/.config
+        - name: XDG_DATA_HOME
+          value: /tmp/.local/share
+        - name: HELM_CACHE_HOME
+          value: /tmp/.cache/helm
+        - name: HELM_CONFIG_HOME
+          value: /tmp/.config/helm
+        - name: HELM_DATA_HOME
+          value: /tmp/.local/share/helm
+        image: ghcr.io/vrahul1997/clusterskunk:v0.1.10
         livenessProbe:
           httpGet:
             path: /healthz
@@ -506,11 +596,15 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
-        volumeMounts: []
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: clusterskunk-controller-manager
       terminationGracePeriodSeconds: 10
-      volumes: []
+      volumes:
+      - emptyDir: {}
+        name: tmp

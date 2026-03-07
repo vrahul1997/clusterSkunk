@@ -47,7 +47,7 @@ This ensures fully automated provisioning and cleanup of virtual clusters.
 Install the operator into any Kubernetes cluster:
 
 ```bash
-kubectl apply -f dist/skunk.yaml
+kubectl apply -f dist/install.yaml
 ```
 
 Verify:
@@ -86,7 +86,7 @@ After `ttlMinutes` expires, everything is automatically cleaned up.
 ## 🧹 Uninstall
 
 ```bash
-kubectl delete -f dist/skunk.yaml
+kubectl delete -f dist/install.yaml
 ```
 
 ---

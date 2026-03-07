@@ -1,0 +1,6 @@
+./file_store.go
+./memory_store.go
+./native_store.go
+./native_store_darwin.go
+./registry.go
+./store.go

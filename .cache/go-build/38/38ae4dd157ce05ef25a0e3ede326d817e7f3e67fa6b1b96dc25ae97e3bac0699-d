@@ -1,0 +1,6 @@
+./binaries.go
+./crd.go
+./doc.go
+./helper.go
+./server.go
+./webhook.go

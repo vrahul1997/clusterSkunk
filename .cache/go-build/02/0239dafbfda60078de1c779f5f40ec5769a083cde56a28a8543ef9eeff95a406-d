@@ -1,0 +1,5 @@
+./config.go
+./doc.go
+./types.go
+./zz_generated.deepcopy.go
+./zz_generated.model_name.go

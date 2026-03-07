@@ -20,18 +20,13 @@ import (
 	"context"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/util/retry"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1alpha1 "github.com/vrahul1997/clusterskunk/api/v1alpha1"
-	"github.com/vrahul1997/clusterskunk/internal/helmx"
 	"github.com/vrahul1997/clusterskunk/internal/naming"
 )
 
@@ -50,298 +45,59 @@ const vclusterSkunkFinalizer = "platform.clusterskunk.io/finalizer"
 // vCluster Helm chart will create common core/app/rbac resources in the target namespace.
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;services;endpoints;configmaps;secrets;pods,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;replicasets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the VClusterSkunk object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.23.1/pkg/reconcile
 func (r *VClusterSkunkReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	// -----------------------------------------------------------------------------
-	// RECONCILE ENTRYPOINT
-	// Purpose:
-	//   - This function is called by controller-runtime whenever the VClusterSkunk CR
-	//     is created/updated/deleted (and also periodically when we Requeue).
-	//   - Our job is to make the *actual* cluster match the *desired* state described
-	//     by the CR spec.
-	// Inputs:
-	//   - ctx: request-scoped context (logging, deadlines, cancellation)
-	//   - req: namespaced name of the CR that triggered this reconcile
-	// Returns:
-	//   - ctrl.Result: tells the controller whether to requeue (and when)
-	//   - error: if non-nil, controller-runtime will retry reconciliation
-	// -----------------------------------------------------------------------------
-	var vclusterskunk platformv1alpha1.VClusterSkunk
-	if err := r.Get(ctx, req.NamespacedName, &vclusterskunk); err != nil {
+	var resource platformv1alpha1.VClusterSkunk
+	if err := r.Get(ctx, req.NamespacedName, &resource); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// -----------------------------------------------------------------------------
-	// LOGGING SETUP
-	// Purpose:
-	//   - Create a "base" logger with fields that should appear on *every* log line
-	//     for this reconcile request.
-	// How it works:
-	//   - log.FromContext(ctx) gives us the controller-runtime logger for this request.
-	//   - WithValues(...) attaches key/value pairs (structured logging).
-	//   - Later logs like l.Info(...) will automatically include these fields.
-	// -----------------------------------------------------------------------------
 	baseLog := log.FromContext(ctx).WithValues(
 		"controller", "vclusterskunk",
-		"cr", req.NamespacedName.String(),
+		"cr", req.String(),
 	)
 
-	// -----------------------------------------------------------------------------
-	// INPUT VALIDATION
-	// Purpose:
-	//   - Guardrail: if metadata.name is empty/invalid, we cannot safely create
-	//     Helm releases or namespaces.
-	// Behavior:
-	//   - We log the error and stop reconciling (no requeue).
-	// -----------------------------------------------------------------------------
-	if err := naming.ValidateCRName(vclusterskunk.Name); err != nil {
+	if err := naming.ValidateCRName(resource.Name); err != nil {
 		baseLog.Error(err, "invalid resource")
 		return ctrl.Result{}, nil
 	}
 
-	// -----------------------------------------------------------------------------
-	// DERIVED NAMES (HELM RELEASE + TARGET NAMESPACE)
-	// Purpose:
-	//   - Helm needs a release name (unique per namespace).
-	//   - We also create a dedicated namespace per vCluster so resources are isolated.
-	// Design choice:
-	//   - Use CR metadata.name as the single source of truth.
-	//     Example:
-	//       metadata.name = "demo"  -> releaseName="demo", namespace="vcluster-demo"
-	// Why:
-	//   - Avoid confusing differences between spec.name and metadata.name.
-	//   - Makes cleanup deterministic (we always know what to delete).
-	// -----------------------------------------------------------------------------
-	releaseName := naming.ReleaseName(vclusterskunk.Name)
-	nsName := naming.TargetNamespace(vclusterskunk.Name)
+	releaseName := naming.ReleaseName(resource.Name)
+	nsName := naming.TargetNamespace(resource.Name)
 
 	l := baseLog.WithValues(
-		"crName", vclusterskunk.Name,
+		"crName", resource.Name,
 		"release", releaseName,
 		"ns", nsName,
-		"ttlMin", vclusterskunk.Spec.TTLMinutes,
+		"ttlMin", resource.Spec.TTLMinutes,
 	)
 
-	// -----------------------------------------------------------------------------
-	// RECONCILE TIMING
-	// Purpose:
-	//   - Measure and log how long each reconcile took.
-	// How:
-	//   - Record start time.
-	//   - Use `defer` so the "end" log runs automatically when Reconcile returns
-	//     (whether success, error, or early return).
-	// -----------------------------------------------------------------------------
 	start := time.Now()
 	l.Info("reconcile", "phase", "start")
 	defer func() {
 		l.Info("reconcile", "phase", "end", "took", time.Since(start).String())
 	}()
 
-	// -----------------------------------------------------------------------------
-	// FINALIZER MANAGEMENT (SAFE CLEANUP ON DELETE)
-	// What is a finalizer?
-	//   - A string stored on the CR metadata.finalizers list.
-	//   - If present, Kubernetes will NOT fully delete the CR until the controller
-	//     removes that finalizer.
-	// Why we need it:
-	//   - When a user deletes the CR (or TTL triggers deletion), we must cleanup
-	//     child resources first (Helm release + namespace).
-	// Behavior in this block:
-	//   - If CR is NOT being deleted (DeletionTimestamp is zero), ensure our finalizer
-	//     exists.
-	//   - We update the CR using a conflict-safe retry pattern.
-	// Returns:
-	//   - Requeue=true after adding finalizer so we re-enter reconcile with the
-	//     updated object.
-	// -----------------------------------------------------------------------------
-	if vclusterskunk.DeletionTimestamp.IsZero() {
-		if !containsString(vclusterskunk.Finalizers, vclusterSkunkFinalizer) {
-			l.Info("reconcile", "phase", "finalizer", "action", "add")
-			vclusterskunk.Finalizers = append(vclusterskunk.Finalizers, vclusterSkunkFinalizer)
-			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				fresh := &platformv1alpha1.VClusterSkunk{}
-				if gerr := r.Get(ctx, req.NamespacedName, fresh); gerr != nil {
-					return gerr
-				}
-				if containsString(fresh.Finalizers, vclusterSkunkFinalizer) {
-					return nil
-				}
-				fresh.Finalizers = append(fresh.Finalizers, vclusterSkunkFinalizer)
-				return r.Update(ctx, fresh)
-			}); err != nil {
-				l.Error(err, "failed to add finalizer")
-				return ctrl.Result{}, err
-			}
-			// Requeue so we reconcile with the updated object
-			return ctrl.Result{Requeue: true}, nil
-		}
+	if !resource.DeletionTimestamp.IsZero() {
+		l.Info("reconcile", "phase", "delete", "action", "delegate")
+		return r.handleDelete(ctx, &resource, releaseName, nsName, req.NamespacedName, l)
 	}
 
-	// -----------------------------------------------------------------------------
-	// DELETE PATH (DeletionTimestamp is set)
-	// Trigger:
-	//   - User deletes the CR, OR we call r.Delete(...) due to TTL expiry.
-	// Goal:
-	//   1) Uninstall Helm release (removes most vcluster resources)
-	//   2) Delete the dedicated namespace (removes remaining namespaced resources)
-	//   3) Remove the finalizer so Kubernetes can complete CR deletion
-	// Important:
-	//   - We do NOT remove the finalizer until the namespace is fully gone.
-	//   - We requeue while waiting for namespace termination.
-	// -----------------------------------------------------------------------------
-	if !vclusterskunk.DeletionTimestamp.IsZero() {
-		l.Info("reconcile", "phase", "delete", "action", "cleanup_start")
-
-		// Safety valve: don't let the CR hang forever if namespace deletion is stuck.
-		// (Useful for dev/test clusters; tune/remove for prod.)
-		if time.Since(vclusterskunk.DeletionTimestamp.Time) > 2*time.Minute {
-			l.Info("reconcile", "phase", "delete", "action", "force_remove_finalizer", "reason", "stuck_namespace_delete")
-			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				fresh := &platformv1alpha1.VClusterSkunk{}
-				if gerr := r.Get(ctx, req.NamespacedName, fresh); gerr != nil {
-					return gerr
-				}
-				fresh.Finalizers = removeString(fresh.Finalizers, vclusterSkunkFinalizer)
-				return r.Update(ctx, fresh)
-			})
-			if err != nil {
-				l.Error(err, "failed to force-remove finalizer")
-				return ctrl.Result{}, err
-			}
-			l.Info("reconcile", "phase", "delete", "action", "finalizer_removed", "mode", "forced")
-			return ctrl.Result{}, nil
-		}
-
-		// Helm uninstall should be retried if it fails (don't swallow the error silently).
-		if err := helmx.UninstallVCluster(nsName, releaseName); err != nil {
-			l.Error(err, "cleanup failed", "phase", "delete", "action", "helm_uninstall", "retry", "true")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-
-		// Delete the namespace (idempotent) and only remove the finalizer once it's gone.
-		l.Info("reconcile", "phase", "delete", "action", "ensure_namespace_deleted")
-		ns := &corev1.Namespace{}
-		err := r.Get(ctx, client.ObjectKey{Name: nsName}, ns)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				l.Info("reconcile", "phase", "delete", "action", "finalize", "reason", "namespace_already_deleted")
-				uerr := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-					fresh := &platformv1alpha1.VClusterSkunk{}
-					if gerr := r.Get(ctx, req.NamespacedName, fresh); gerr != nil {
-						return gerr
-					}
-					fresh.Finalizers = removeString(fresh.Finalizers, vclusterSkunkFinalizer)
-					return r.Update(ctx, fresh)
-				})
-				if uerr != nil {
-					l.Error(uerr, "failed to remove finalizer")
-					return ctrl.Result{}, uerr
-				}
-				l.Info("reconcile", "phase", "delete", "action", "finalizer_removed")
-				return ctrl.Result{}, nil
-			}
-			l.Error(err, "failed to get namespace")
-			return ctrl.Result{}, err
-		}
-
-		// Namespace exists; request deletion if not already terminating.
-		if ns.DeletionTimestamp.IsZero() {
-			if derr := r.Delete(ctx, ns); derr != nil && !apierrors.IsNotFound(derr) {
-				l.Error(derr, "failed to delete namespace")
-				return ctrl.Result{}, derr
-			}
-			l.Info("reconcile", "phase", "delete", "action", "namespace_delete_requested")
-		} else {
-			l.Info("reconcile", "phase", "delete", "action", "namespace_terminating")
-		}
-
-		// Keep finalizer until namespace is fully removed.
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-	}
-
-	var requeueAfter time.Duration
-
-	// -----------------------------------------------------------------------------
-	// TTL EXPIRY (AUTO-DELETE)
-	// Purpose:
-	//   - If spec.ttlMinutes is set (>0), automatically delete the CR after that
-	//     many minutes from creation time.
-	// How:
-	//   - Compute expireAt = creationTimestamp + ttlMinutes.
-	//   - If now > expireAt, call r.Delete(...) on the CR.
-	//     This sets DeletionTimestamp and triggers the DELETE PATH above.
-	// Result:
-	//   - When not expired yet, we schedule a RequeueAfter so we wake up exactly
-	//     when the TTL should expire.
-	// -----------------------------------------------------------------------------
-	if vclusterskunk.Spec.TTLMinutes > 0 && vclusterskunk.DeletionTimestamp.IsZero() {
-		expireAt := vclusterskunk.CreationTimestamp.Add(time.Duration(vclusterskunk.Spec.TTLMinutes) * time.Minute)
-		if time.Now().After(expireAt) {
-			l.Info("reconcile", "phase", "ttl", "action", "expire", "expireAt", expireAt.Format(time.RFC3339))
-			if err := r.Delete(ctx, &vclusterskunk); err != nil && !apierrors.IsNotFound(err) {
-				l.Error(err, "failed to delete CR on ttl expiry")
-				return ctrl.Result{}, err
-			}
-			// Requeue quickly to handle finalizer cleanup even if delete watch event is delayed.
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
-		}
-		requeueAfter = time.Until(expireAt)
-		if requeueAfter < 0 {
-			requeueAfter = 0
-		}
-		l.Info("reconcile", "phase", "ttl", "action", "schedule", "expireAt", expireAt.Format(time.RFC3339), "requeueAfter", requeueAfter.String())
-	}
-
-	// -----------------------------------------------------------------------------
-	// ENSURE TARGET NAMESPACE EXISTS
-	// Purpose:
-	//   - We create a dedicated namespace per vCluster so its resources are isolated
-	//     from other vClusters and from the operator namespace.
-	// Idempotency:
-	//   - Create(...) will fail with AlreadyExists if it is already there.
-	//   - We treat AlreadyExists as success.
-	// -----------------------------------------------------------------------------
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-	l.Info("reconcile", "phase", "ensure", "action", "namespace")
-	if err := r.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-		l.Error(err, "failed to create namespace")
+	added, err := r.ensureFinalizer(ctx, req.NamespacedName, resource.Finalizers)
+	if err != nil {
+		l.Error(err, "failed to add finalizer")
 		return ctrl.Result{}, err
 	}
-
-	// -----------------------------------------------------------------------------
-	// ENSURE vCLUSTER IS INSTALLED (HELM APPLY)
-	// Purpose:
-	//   - Install vCluster chart if not present.
-	//   - Upgrade vCluster chart if it already exists.
-	// How:
-	//   - We use Helm's Go SDK (action package) to run an "upgrade --install" flow.
-	// Returns:
-	//   - On error, return error so controller-runtime retries.
-	// -----------------------------------------------------------------------------
-	l.Info("reconcile", "phase", "ensure", "action", "helm_apply")
-	if err := helmx.InstallOrUpgradeVCluster(nsName, releaseName, ""); err != nil {
-		l.Error(err, "helm install/upgrade failed")
-		return ctrl.Result{}, err
+	if added {
+		l.Info("reconcile", "phase", "finalizer", "action", "add")
+		return ctrl.Result{Requeue: true}, nil
 	}
 
-	if requeueAfter > 0 {
-		l.Info("reconcile", "phase", "end", "action", "requeue", "after", requeueAfter.String())
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
-	l.Info("reconcile", "phase", "end", "action", "done")
-	return ctrl.Result{}, nil
+	return r.reconcileActive(ctx, req.NamespacedName, &resource, releaseName, nsName, l)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -350,23 +106,4 @@ func (r *VClusterSkunkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&platformv1alpha1.VClusterSkunk{}).
 		Named("vclusterskunk").
 		Complete(r)
-}
-
-func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
-
-func removeString(list []string, s string) []string {
-	out := make([]string, 0, len(list))
-	for _, item := range list {
-		if item != s {
-			out = append(out, item)
-		}
-	}
-	return out
 }

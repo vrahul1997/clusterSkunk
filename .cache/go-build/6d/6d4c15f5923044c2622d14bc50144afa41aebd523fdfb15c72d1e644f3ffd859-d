@@ -1,0 +1,4 @@
+./conversion.go
+./conversion_hubspoke.go
+./conversion_registry.go
+./decoder.go

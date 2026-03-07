@@ -63,6 +63,21 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+        env:
+        - name: HOME
+          value: /tmp
+        - name: XDG_CACHE_HOME
+          value: /tmp/.cache
+        - name: XDG_CONFIG_HOME
+          value: /tmp/.config
+        - name: XDG_DATA_HOME
+          value: /tmp/.local/share
+        - name: HELM_CACHE_HOME
+          value: /tmp/.cache/helm
+        - name: HELM_CONFIG_HOME
+          value: /tmp/.config/helm
+        - name: HELM_DATA_HOME
+          value: /tmp/.local/share/helm
         image: controller:latest
         name: manager
         ports: []
@@ -93,7 +108,11 @@ spec:
           requests:
             cpu: 10m
             memory: 64Mi
-        volumeMounts: []
-      volumes: []
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      volumes:
+      - emptyDir: {}
+        name: tmp
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

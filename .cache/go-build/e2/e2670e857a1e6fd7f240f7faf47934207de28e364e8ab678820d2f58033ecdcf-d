@@ -1,0 +1,3 @@
+./gojson.go
+./gojson_event_writer.go
+./gojson_reporter.go
