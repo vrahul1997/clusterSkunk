@@ -1,141 +1,102 @@
-# clusterSkunk 🦨
+# clusterSkunk
 
-clusterSkunk is a Kubernetes Operator that provisions and manages vClusters automatically.
+`clusterSkunk` is a Kubernetes Operator that turns each `VClusterSkunk` CR into a full ephemeral test platform.
 
-It turns vCluster into a lifecycle-managed, multi-tenant platform component by handling:
+Instead of just creating a vCluster, clusterSkunk also bootstraps baseline platform add-ons and enforces lifecycle cleanup.
 
-- Namespace creation
-- Helm-based vCluster installation
-- TTL-based automatic expiry
-- Clean teardown using Kubernetes finalizers
+## What clusterSkunk Provides
 
-Think of it as:
+For every `VClusterSkunk`, clusterSkunk automatically:
 
-> vCluster-as-a-Service powered by a Kubernetes Operator.
+1. Creates an isolated namespace (`vcluster-<name>`) in the host cluster.
+2. Installs a vCluster control plane via Helm.
+3. Installs a Prometheus operator stack inside the virtual cluster (`monitoring` namespace).
+4. Applies baseline network security policies inside the virtual cluster default namespace:
+   - `clusterskunk-default-deny-all` (deny ingress + egress)
+   - `clusterskunk-allow-dns-egress` (allow DNS egress to `kube-system`)
+5. Enforces TTL-based expiry and cleanup using finalizers.
+6. Performs storage guardrails before removing finalizers if PVs are still attached.
 
----
+This gives you a repeatable, short-lived, monitoring-ready test environment by default.
 
-## 🚀 What It Does
+## Why This Is Useful
 
-When you create a `VClusterSkunk` resource:
+- Fast ephemeral integration environments per feature branch or pull request.
+- Safer multi-tenant testing with secure-by-default networking.
+- Built-in observability from the moment the vCluster is up.
+- Automatic cleanup reduces cluster sprawl and cloud/storage cost.
 
-```yaml
-apiVersion: platform.clusterskunk.io/v1alpha1
-kind: VClusterSkunk
-metadata:
-    name: demo
-spec:
-    ttlMinutes: 5
-```
+## Quick Start
 
-clusterSkunk will:
-
-1. Create namespace `vcluster-demo`
-2. Install vCluster into that namespace using Helm
-3. Start TTL countdown
-4. On expiry:
-    - Uninstall Helm release
-    - Delete namespace
-    - Remove the CR cleanly
-
-This ensures fully automated provisioning and cleanup of virtual clusters.
-
----
-
-## ⚡ Quick Install (One Command)
-
-Install the operator into any Kubernetes cluster:
+Install the operator:
 
 ```bash
 kubectl apply -f dist/install.yaml
+kubectl -n clusterskunk-system rollout status deploy/clusterskunk-controller-manager
 ```
 
-Verify:
-
-```bash
-kubectl get pods -n clusterskunk-system
-```
-
----
-
-## 🧪 Create a vCluster
-
-Use the provided `demo.yaml`:
+Create an ephemeral vCluster:
 
 ```bash
 kubectl apply -f demo.yaml
+kubectl get vclusterskunks.platform.clusterskunk.io -o wide -w
 ```
 
-Check:
-
-```bash
-kubectl get ns
-vcluster list
-```
-
-You should see:
-
-```
-vcluster-demo
-```
-
-After `ttlMinutes` expires, everything is automatically cleaned up.
-
----
-
-## 🧹 Uninstall
+Delete the operator:
 
 ```bash
 kubectl delete -f dist/install.yaml
 ```
 
----
+## Sample CR
 
-## 🏗 Architecture
+```yaml
+apiVersion: platform.clusterskunk.io/v1alpha1
+kind: VClusterSkunk
+metadata:
+  name: demo
+spec:
+  ttlMinutes: 30
+```
+
+## Lifecycle
+
+1. `Pending`: CR accepted, reconcile started.
+2. `Installing`: vCluster + platform add-ons are being installed.
+3. `Ready`: vCluster is ready with monitoring and baseline network policies.
+4. `Deleting`: finalizer cleanup in progress (Helm uninstall, namespace teardown, storage guardrails).
+
+## Notes and Expectations
+
+- clusterSkunk needs outbound access to:
+  - `https://charts.loft.sh` (vCluster chart)
+  - `https://prometheus-community.github.io/helm-charts` (Prometheus chart)
+- The default-deny policy applies to the `default` namespace inside each virtual cluster.
+- If the controller image is not yet published when you apply installer YAML, the manager pod may show `ImagePullBackOff` until the tag becomes available.
+
+## Architecture
 
 ```
 Host Cluster
- ├── Namespace: vcluster-<name>
- │    ├── vcluster control plane
- │    └── synced tenant workloads
- └── clusterSkunk Operator
-      ├── Reconcile loop
-      ├── Helm install/uninstall
-      ├── TTL enforcement
-      └── Finalizer cleanup
+├── Namespace: vcluster-<name>
+│   ├── vCluster control plane
+│   └── syncer components
+└── clusterSkunk Operator
+    ├── Reconcile loop
+    ├── Helm install/uninstall
+    ├── Prometheus operator bootstrap (inside vCluster)
+    ├── Baseline network policy bootstrap (inside vCluster)
+    ├── TTL enforcement
+    └── Finalizer-driven cleanup
 ```
 
----
+## Tech Stack
 
-## 🔮 Future Roadmap
-
-clusterSkunk is evolving into a more powerful multi-tenant platform operator.
-
-Planned enhancements:
-
-- 📊 Prometheus integration for per-tenant metrics and usage visibility
-- 📈 ResourceQuota automation and overcommit detection
-- 🌐 Gateway API / Traefik integration for exposing vClusters
-- 🔐 Default RBAC, NetworkPolicy, and security baselines
-- 🚨 Noisy-neighbor detection and guardrails
-- 📦 Pre-configured observability stack for testing environments
-
-Goal:
-
-> Ship vClusters with platform-grade defaults ready for testing, experimentation, and multi-tenant environments.
-
----
-
-## 🛠 Tech Stack
-
-- Go
-- Kubebuilder
+- Go + Kubebuilder
 - controller-runtime
 - Helm Go SDK
 - vCluster
-- Kubernetes CRDs & Finalizers
-
----
+- Kubernetes CRDs, status conditions, and finalizers
 
 ## License
 

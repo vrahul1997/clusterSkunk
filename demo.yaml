@@ -3,4 +3,4 @@ kind: VClusterSkunk
 metadata:
     name: demo
 spec:
-    ttlMinutes: 3
+    ttlMinutes: 30

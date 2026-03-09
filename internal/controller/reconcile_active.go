@@ -43,9 +43,15 @@ func (r *VClusterSkunkReconciler) reconcileActive(
 		return result, nil
 	}
 
-	readyExpireAt, err := r.ensureEarlyTTLStart(ctx, key, resource, releaseName, nsName, l)
-	if err != nil {
-		return ctrl.Result{}, err
+	expireAt := resource.Status.ExpireAt
+	if resource.Status.Phase == platformv1alpha1.PhaseReady {
+		expired, result, err := r.expireIfDue(ctx, resource, expireAt, l)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if expired {
+			return result, nil
+		}
 	}
 
 	workloadsReady, reason, err := r.isVClusterWorkloadsReady(ctx, nsName, releaseName)
@@ -62,7 +68,7 @@ func (r *VClusterSkunkReconciler) reconcileActive(
 			"Waiting for vCluster pods to be Ready: "+reason,
 			releaseName,
 			nsName,
-			resource.Status.ExpireAt,
+			expireAt,
 		); serr != nil {
 			l.Error(serr, "status update failed", "phase", "installing")
 		}
@@ -70,12 +76,21 @@ func (r *VClusterSkunkReconciler) reconcileActive(
 		return ctrl.Result{RequeueAfter: waitRequeueAfter}, nil
 	}
 
+	addonsReady, addonsResult, err := r.ensureVClusterAddons(ctx, key, resource, releaseName, nsName, expireAt, l)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !addonsReady {
+		return addonsResult, nil
+	}
+
+	readyExpireAt := startReadyTTL(expireAt, resource.Spec.TTLMinutes, l)
 	if err := r.updatePhaseStatus(
 		ctx,
 		key,
 		resource,
 		platformv1alpha1.PhaseReady,
-		"vCluster deployed",
+		"vCluster deployed with Prometheus operator and baseline network policies",
 		releaseName,
 		nsName,
 		readyExpireAt,
@@ -167,43 +182,16 @@ func (r *VClusterSkunkReconciler) ensureHelmReady(
 	return true, ctrl.Result{}, nil
 }
 
-func (r *VClusterSkunkReconciler) ensureEarlyTTLStart(
-	ctx context.Context,
-	key client.ObjectKey,
-	resource *platformv1alpha1.VClusterSkunk,
-	releaseName string,
-	nsName string,
-	l logr.Logger,
-) (*metav1.Time, error) {
-	readyExpireAt := resource.Status.ExpireAt
-	if resource.Spec.TTLMinutes <= 0 || readyExpireAt != nil {
-		return readyExpireAt, nil
+func startReadyTTL(expireAt *metav1.Time, ttlMinutes int32, l logr.Logger) *metav1.Time {
+	if ttlMinutes <= 0 || expireAt != nil {
+		return expireAt
 	}
 
-	deployedNow, err := helmx.IsReleaseDeployed(nsName, releaseName)
-	if err != nil {
-		l.Error(err, "helm status check failed (ttl start)")
-		return nil, err
-	}
-	if !deployedNow {
-		return nil, nil
-	}
-
-	t := metav1.NewTime(time.Now().Add(time.Duration(resource.Spec.TTLMinutes) * time.Minute))
-	readyExpireAt = &t
+	t := metav1.NewTime(time.Now().Add(time.Duration(ttlMinutes) * time.Minute))
+	readyExpireAt := &t
 	l.Info("reconcile", "section", "ttl", "action", "start", "expireAt", readyExpireAt.Format(time.RFC3339))
-	_ = r.updatePhaseStatus(
-		ctx,
-		key,
-		resource,
-		platformv1alpha1.PhaseInstalling,
-		"TTL started; waiting for workloads to be Ready",
-		releaseName,
-		nsName,
-		readyExpireAt,
-	)
 
-	return readyExpireAt, nil
+	return readyExpireAt
 }
 
 func (r *VClusterSkunkReconciler) requeueForTTL(
@@ -236,6 +224,25 @@ func (r *VClusterSkunkReconciler) requeueForTTL(
 
 	l.Info("reconcile", "section", "end", "action", "done")
 	return ctrl.Result{}, nil
+}
+
+func (r *VClusterSkunkReconciler) expireIfDue(
+	ctx context.Context,
+	resource *platformv1alpha1.VClusterSkunk,
+	expireAt *metav1.Time,
+	l logr.Logger,
+) (bool, ctrl.Result, error) {
+	if expireAt == nil || time.Now().Before(expireAt.Time) {
+		return false, ctrl.Result{}, nil
+	}
+
+	l.Info("reconcile", "section", "ttl", "action", "expire", "expireAt", expireAt.Format(time.RFC3339))
+	if err := r.Delete(ctx, resource); err != nil && !apierrors.IsNotFound(err) {
+		l.Error(err, "failed to delete CR on ttl expiry")
+		return false, ctrl.Result{}, err
+	}
+
+	return true, ctrl.Result{RequeueAfter: postTTLDeleteRequeue}, nil
 }
 
 func shouldRunHelm(resource *platformv1alpha1.VClusterSkunk) bool {

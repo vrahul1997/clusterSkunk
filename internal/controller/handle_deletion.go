@@ -37,6 +37,8 @@ func (r *VClusterSkunkReconciler) handleDelete(
 		return ctrl.Result{}, err
 	}
 
+	r.uninstallVClusterAddonsBestEffort(ctx, nsName, releaseName, l)
+
 	report, err := r.cleanupNamespacePVs(ctx, nsName)
 	if err != nil {
 		return ctrl.Result{}, err
