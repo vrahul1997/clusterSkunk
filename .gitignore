@@ -10,20 +10,21 @@ bin/
 *.test
 *.out
 *.coverprofile
+coverage.out
 
 # Go modules (keep go.mod + go.sum!)
 vendor/
 
 # =========================
-# Kubebuilder / Operator
+# Generated Go files
 # =========================
-config/crd/bases/*.yaml
-config/rbac/*.yaml
-config/webhook/*.yaml
-
-# Generated files
 zz_generated.*
 *.gen.go
+
+# =========================
+# Build artifacts
+# =========================
+dist/
 
 # =========================
 # Docker
@@ -53,8 +54,3 @@ zz_generated.*
 # Helm temp files
 # =========================
 *.tgz
-
-# =========================
-# Coverage
-# =========================
-coverage.out
