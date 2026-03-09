@@ -50,11 +50,6 @@ zz_generated.*
 *.log
 
 # =========================
-# Kustomize build output
-# =========================
-kustomization.yaml
-
-# =========================
 # Helm temp files
 # =========================
 *.tgz
