@@ -1,3 +1,4 @@
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -20,7 +21,6 @@ rules:
   - patch
   - update
   - watch
-
 - apiGroups:
   - ""
   resources:
@@ -31,7 +31,6 @@ rules:
   - get
   - list
   - watch
-
 - apiGroups:
   - ""
   resources:
@@ -43,7 +42,6 @@ rules:
   - patch
   - update
   - watch
-
 - apiGroups:
   - apps
   resources:
@@ -58,7 +56,6 @@ rules:
   - patch
   - update
   - watch
-
 - apiGroups:
   - batch
   resources:
@@ -72,7 +69,6 @@ rules:
   - patch
   - update
   - watch
-
 - apiGroups:
   - platform.clusterskunk.io
   resources:
@@ -85,14 +81,12 @@ rules:
   - patch
   - update
   - watch
-
 - apiGroups:
   - platform.clusterskunk.io
   resources:
   - vclusterskunks/finalizers
   verbs:
   - update
-
 - apiGroups:
   - platform.clusterskunk.io
   resources:
@@ -101,26 +95,13 @@ rules:
   - get
   - patch
   - update
-
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
-  - roles
-  - rolebindings
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resources:
-  - clusterroles
   - clusterrolebindings
+  - clusterroles
+  - rolebindings
+  - roles
   verbs:
   - create
   - delete
@@ -129,3 +110,22 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshotclasses
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshotcontents
+  - volumesnapshots
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
